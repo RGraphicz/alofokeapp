@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.alofoke.incognito"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.alofoke.incognito"
