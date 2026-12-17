@@ -2,6 +2,7 @@ package com.alofoke.incognito
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -37,11 +38,16 @@ class MainActivity : Activity() {
         // Cuadrícula: columnas x filas (2 x 3 = 6 cuadros). Para horizontal prueba 3 x 2.
         private const val COLUMNS = 2
         private const val ROWS = 3
+
+        // Niveles de zoom disponibles (100 = normal; menos = se ve más contenido)
+        private val ZOOM_LEVELS = intArrayOf(100, 90, 75, 60, 50, 40, 30, 25)
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private val panes = mutableListOf<Pane>()
     private var lastTapped: Pane? = null
+    private var zoomPercent = 100
+    private lateinit var btnZoom: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,6 +72,9 @@ class MainActivity : Activity() {
             }
             grid.addView(row)
         }
+
+        btnZoom = findViewById(R.id.btnZoom)
+        btnZoom.setOnClickListener { showZoomDialog() }
 
         findViewById<Button>(R.id.btnResetAll).setOnClickListener {
             panes.forEach { it.resetNow() }
@@ -114,6 +123,26 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         val wv = lastTapped?.webView
         if (wv != null && wv.canGoBack()) wv.goBack() else super.onBackPressed()
+    }
+
+    // Selector de zoom: se aplica a los 6 cuadros al instante
+    private fun showZoomDialog() {
+        val labels = ZOOM_LEVELS.map { if (it == 100) "100% (normal)" else "$it%" }.toTypedArray()
+        val checked = ZOOM_LEVELS.indexOf(zoomPercent).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Zoom de la página")
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                setZoom(ZOOM_LEVELS[which])
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun setZoom(percent: Int) {
+        zoomPercent = percent
+        btnZoom.text = "Zoom $percent%"
+        panes.forEach { it.applyZoom() }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -165,6 +194,11 @@ class MainActivity : Activity() {
             cookies.setAcceptThirdPartyCookies(webView, true)
 
             webView.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    // Cada página nueva vuelve a recibir el zoom elegido
+                    applyZoom()
+                }
+
                 override fun shouldOverrideUrlLoading(
                     view: WebView,
                     request: WebResourceRequest
@@ -223,6 +257,15 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
+            )
+        }
+
+        // Zoom con CSS: la página se reorganiza y muestra más contenido en el cuadro
+        fun applyZoom() {
+            val value = if (zoomPercent == 100) "" else "${zoomPercent / 100.0}"
+            webView.evaluateJavascript(
+                "(function(){document.documentElement.style.zoom='$value';})();",
+                null
             )
         }
 
