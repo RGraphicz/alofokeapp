@@ -21,7 +21,7 @@ class MainActivity : Activity() {
         private const val URL = "https://www.lacasadealofoke.com/"
 
         // Segundos entre el primer toque y el reinicio de la sesión
-        private const val RESTART_SECONDS = 5
+        private const val RESTART_SECONDS = 2
 
         // false: el conteo empieza con el primer toque y no se reinicia con toques nuevos
         // true: cada toque nuevo reinicia el conteo a 5 segundos
