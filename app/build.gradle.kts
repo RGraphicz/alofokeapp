@@ -11,8 +11,8 @@ android {
         applicationId = "com.alofoke.incognito"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "3.0"
     }
 
     buildTypes {
@@ -28,4 +28,9 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+}
+
+dependencies {
+    // Perfiles de WebView: dan cookies y almacenamiento separados a cada cuadro
+    implementation("androidx.webkit:webkit:1.12.1")
 }
