@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace = "com.alofoke.incognito"
-    compileSdk = 36
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.alofoke.incognito"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
     }
 
     buildTypes {
@@ -28,10 +28,4 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
-}
-
-dependencies {
-    // Si 1.9.0 no resuelve, usa "1.9.0-alpha02"
-    implementation("androidx.browser:browser:1.9.0")
-    implementation("androidx.core:core-ktx:1.15.0")
 }

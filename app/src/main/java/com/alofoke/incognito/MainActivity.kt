@@ -1,230 +1,159 @@
 package com.alofoke.incognito
 
+import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ActivityNotFoundException
-import android.content.ComponentName
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.View
+import android.view.MotionEvent
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.TextView
-import androidx.browser.customtabs.CustomTabsCallback
-import androidx.browser.customtabs.CustomTabsClient
-import androidx.browser.customtabs.CustomTabsIntent
-import androidx.browser.customtabs.CustomTabsServiceConnection
-import androidx.browser.customtabs.CustomTabsSession
 
 class MainActivity : Activity() {
 
     companion object {
-        private const val CHROME = "com.android.chrome"
         private const val URL = "https://www.lacasadealofoke.com/"
-        private const val RELAUNCH_DELAY_MS = 1200L
-        private const val SERVICE_TIMEOUT_MS = 1500L
+
+        // Segundos entre el primer toque y el reinicio de la sesión
+        private const val RESTART_SECONDS = 5
+
+        // false: el conteo empieza con el primer toque y no se reinicia con toques nuevos
+        // true: cada toque nuevo reinicia el conteo a 5 segundos
+        private const val RESET_COUNT_ON_EVERY_TAP = false
     }
 
     private val handler = Handler(Looper.getMainLooper())
 
+    private lateinit var webView: WebView
     private lateinit var statusText: TextView
-    private lateinit var btnOpen: Button
-    private lateinit var btnPlay: Button
-    private lateinit var btnExit: Button
 
-    private var connection: CustomTabsServiceConnection? = null
-    private var client: CustomTabsClient? = null
-    private var session: CustomTabsSession? = null
+    private var counting = false
+    private var secondsLeft = 0
 
-    private var waitingForService = false
-    private var started = false        // ya se hizo el arranque inicial
-    private var tabLaunched = false    // se lanzó Chrome y aún no hemos vuelto
-    private var pendingReturn = false  // MainActivity se detuvo con Chrome encima
+    private val tick = object : Runnable {
+        override fun run() {
+            secondsLeft--
+            if (secondsLeft <= 0) {
+                resetNow()
+            } else {
+                statusText.text = "Reinicio en $secondsLeft s…"
+                handler.postDelayed(this, 1000)
+            }
+        }
+    }
 
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        webView = findViewById(R.id.webView)
         statusText = findViewById(R.id.statusText)
-        btnOpen = findViewById(R.id.btnOpen)
-        btnPlay = findViewById(R.id.btnPlay)
-        btnExit = findViewById(R.id.btnExit)
+        val btnReset: Button = findViewById(R.id.btnReset)
+        val btnExit: Button = findViewById(R.id.btnExit)
 
-        btnOpen.setOnClickListener {
-            handler.removeCallbacksAndMessages(null)
-            launchTab()
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            cacheMode = WebSettings.LOAD_NO_CACHE
+            setSupportMultipleWindows(false)
         }
-        btnPlay.setOnClickListener { openPlayStore() }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView,
+                request: WebResourceRequest
+            ): Boolean {
+                val scheme = request.url.scheme
+                // Solo http/https dentro de la app; otros esquemas (intent:, tel:) se bloquean
+                return scheme != "http" && scheme != "https"
+            }
+        }
+
+        // Cualquier toque sobre la página inicia el conteo; la página recibe el toque igual
+        webView.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_UP) onUserTap()
+            false
+        }
+
+        btnReset.setOnClickListener { resetNow() }
         btnExit.setOnClickListener {
             handler.removeCallbacksAndMessages(null)
+            wipe(null)
             finishAffinity()
         }
 
-        if (isChromeInstalled()) {
-            startInitialFlow()
-        } else {
-            showChromeMissing()
-        }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        if (isChromeInstalled() && !tabLaunched) {
-            handler.removeCallbacksAndMessages(null)
-            launchTab()
-        }
+        // Arranque limpio: borra cualquier dato guardado y abre el sitio
+        wipe { webView.loadUrl(URL) }
+        statusText.text = "Toca la pantalla: la sesión se reinicia en $RESTART_SECONDS s"
     }
 
     override fun onResume() {
         super.onResume()
-
-        if (!isChromeInstalled()) {
-            showChromeMissing()
-            return
-        }
-
-        // Volvió de Play Store con Chrome ya instalado
-        if (!started) {
-            startInitialFlow()
-            return
-        }
-
-        // El usuario cerró la pestaña de Chrome y regresó aquí: nueva sesión limpia
-        if (pendingReturn) {
-            pendingReturn = false
-            tabLaunched = false
-            statusText.text = "Pestaña cerrada. Abriendo una sesión nueva…"
-            btnPlay.visibility = View.GONE
-            handler.removeCallbacksAndMessages(null)
-            handler.postDelayed({ launchTab() }, RELAUNCH_DELAY_MS)
-        }
+        webView.onResume()
     }
 
     override fun onPause() {
+        // Si la app pasa a segundo plano, se cancela el conteo en curso
+        handler.removeCallbacksAndMessages(null)
+        counting = false
+        webView.onPause()
         super.onPause()
-        // Si estábamos esperando para relanzar y el usuario se va, cancelamos
-        if (!tabLaunched) handler.removeCallbacksAndMessages(null)
-    }
-
-    override fun onStop() {
-        super.onStop()
-        // Chrome quedó encima de nosotros
-        if (tabLaunched) pendingReturn = true
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        connection?.let {
-            try {
-                unbindService(it)
-            } catch (_: IllegalArgumentException) {
-            }
-        }
-        connection = null
-        client = null
-        session = null
+        webView.destroy()
         super.onDestroy()
     }
 
-    // ---------- Flujo ----------
-
-    private fun startInitialFlow() {
-        started = true
-        btnPlay.visibility = View.GONE
-        statusText.text = "Abriendo sesión incógnito…"
-
-        waitingForService = true
-        val bound = bindChromeService()
-        if (!bound) {
-            waitingForService = false
-            launchTab()
-            return
-        }
-        // Si el servicio tarda, lanzamos igual sin sesión
-        handler.postDelayed({
-            if (waitingForService) {
-                waitingForService = false
-                launchTab()
-            }
-        }, SERVICE_TIMEOUT_MS)
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onBackPressed() {
+        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
     }
 
-    private fun bindChromeService(): Boolean {
-        if (connection != null) return true
-        val conn = object : CustomTabsServiceConnection() {
-            override fun onCustomTabsServiceConnected(name: ComponentName, c: CustomTabsClient) {
-                client = c
-                c.warmup(0L)
-                session = c.newSession(object : CustomTabsCallback() {})
-                if (waitingForService) {
-                    waitingForService = false
-                    handler.removeCallbacksAndMessages(null)
-                    launchTab()
-                }
-            }
+    // ---------- Conteo y reinicio ----------
 
-            override fun onServiceDisconnected(name: ComponentName) {
-                client = null
-                session = null
-            }
+    private fun onUserTap() {
+        if (counting) {
+            if (!RESET_COUNT_ON_EVERY_TAP) return
+            handler.removeCallbacks(tick)
         }
-        val ok = CustomTabsClient.bindCustomTabsService(this, CHROME, conn)
-        connection = if (ok) conn else null
-        return ok
+        counting = true
+        secondsLeft = RESTART_SECONDS
+        statusText.text = "Reinicio en $secondsLeft s…"
+        handler.postDelayed(tick, 1000)
     }
 
-    private fun launchTab() {
-        if (!isChromeInstalled()) {
-            showChromeMissing()
-            return
-        }
-        try {
-            val customTabsIntent = CustomTabsIntent.Builder(session)
-                .setEphemeralBrowsingEnabled(true)
-                .setShowTitle(true)
-                .build()
-            customTabsIntent.intent.setPackage(CHROME)
-            tabLaunched = true
-            pendingReturn = false
-            statusText.text = "Sesión incógnito abierta"
-            customTabsIntent.launchUrl(this, Uri.parse(URL))
-        } catch (e: ActivityNotFoundException) {
-            tabLaunched = false
-            statusText.text = "No se pudo abrir Chrome. Toca \"Abrir ahora\"."
+    private fun resetNow() {
+        handler.removeCallbacks(tick)
+        counting = false
+        // Se recarga la misma página en la que estás, sin sacarte del sitio
+        val target = webView.url?.takeIf { it.startsWith("http") } ?: URL
+        statusText.text = "Reiniciando sesión…"
+        wipe {
+            webView.loadUrl(target)
+            statusText.text = "Sesión reiniciada. Toca la pantalla para el próximo ciclo"
         }
     }
 
-    // ---------- Chrome / Play Store ----------
-
-    @Suppress("DEPRECATION")
-    private fun isChromeInstalled(): Boolean = try {
-        packageManager.getApplicationInfo(CHROME, 0).enabled
-    } catch (_: PackageManager.NameNotFoundException) {
-        false
-    }
-
-    private fun showChromeMissing() {
-        statusText.text = "Se requiere Google Chrome para usar esta app.\nInstálalo desde Google Play Store."
-        btnPlay.visibility = View.VISIBLE
-    }
-
-    private fun openPlayStore() {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$CHROME")))
-        } catch (_: ActivityNotFoundException) {
-            try {
-                startActivity(
-                    Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://play.google.com/store/apps/details?id=$CHROME")
-                    )
-                )
-            } catch (_: ActivityNotFoundException) {
-                statusText.text = "No se encontró Google Play Store en este dispositivo."
-            }
+    // Borra caché, historial, formularios, almacenamiento web y cookies
+    private fun wipe(afterWipe: (() -> Unit)?) {
+        webView.clearCache(true)
+        webView.clearHistory()
+        webView.clearFormData()
+        WebStorage.getInstance().deleteAllData()
+        val cookies = CookieManager.getInstance()
+        cookies.removeAllCookies {
+            cookies.flush()
+            afterWipe?.invoke()
         }
     }
 }
